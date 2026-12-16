@@ -690,6 +690,99 @@ public class TestRequest extends TomcatBaseTest {
         }
     }
 
+    /*
+     * CVE-2023-24998. Uploaded files count towards maxParameterCount so a
+     * multipart request with an excessive number of parts is rejected rather
+     * than every part being processed and stored.
+     */
+    @Test
+    public void testMultipartFilePartsUnderLimit() throws Exception {
+        doTestMultipartPartCount(5, 0, 5, "Parts:5");
+    }
+
+    @Test
+    public void testMultipartFilePartsOverLimit() throws Exception {
+        doTestMultipartPartCount(5, 0, 50, "Rejected");
+    }
+
+    @Test
+    public void testMultipartFieldAndFilePartsOverLimit() throws Exception {
+        // Fields and files together exceed the limit although neither does on
+        // its own
+        doTestMultipartPartCount(5, 3, 3, "Rejected");
+    }
+
+    private void doTestMultipartPartCount(int maxParameterCount, int fieldCount, int fileCount,
+            String expected) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.getConnector().setMaxParameterCount(maxParameterCount);
+        Context root = tomcat.addContext("",
+                System.getProperty("java.io.tmpdir"));
+        root.setAllowCasualMultipartParsing(true);
+        Tomcat.addServlet(root, "PartCount", new PartCountServlet());
+        root.addServletMappingDecoded("/", "PartCount");
+        tomcat.start();
+
+        HttpURLConnection conn = getConnection("http://localhost:" + getPort() + "/");
+
+        String boundary = "-----" + System.currentTimeMillis();
+        conn.setRequestProperty("Content-Type",
+                "multipart/form-data; boundary=" + boundary);
+
+        try (OutputStreamWriter osw = new OutputStreamWriter(conn.getOutputStream(), "UTF-8");
+                PrintWriter writer = new PrintWriter(osw, true)) {
+            for (int i = 0; i < fieldCount; i++) {
+                writer.append("--" + boundary).append("\r\n");
+                writer.append("Content-Disposition: form-data; name=\"field" + i + "\"\r\n");
+                writer.append("\r\n");
+                writer.append("value" + i).append("\r\n");
+            }
+            for (int i = 0; i < fileCount; i++) {
+                writer.append("--" + boundary).append("\r\n");
+                writer.append("Content-Disposition: form-data; name=\"file" + i +
+                        "\"; filename=\"file" + i + ".txt\"\r\n");
+                writer.append("Content-Type: text/plain\r\n");
+                writer.append("\r\n");
+                writer.append("content" + i).append("\r\n");
+            }
+            writer.append("--" + boundary + "--").append("\r\n");
+        }
+
+        int status = conn.getResponseCode();
+        Assert.assertEquals(HttpURLConnection.HTTP_OK, status);
+        StringBuilder response = new StringBuilder();
+        try (InputStreamReader isr = new InputStreamReader(conn.getInputStream(), "UTF-8");
+                BufferedReader reader = new BufferedReader(isr)) {
+            String line = null;
+            while ((line = reader.readLine()) != null) {
+                response.append(line);
+            }
+        }
+        Assert.assertEquals(expected, response.toString());
+
+        conn.disconnect();
+    }
+
+    private static class PartCountServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void doPost(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("UTF-8");
+
+            String result;
+            try {
+                result = "Parts:" + req.getParts().size();
+            } catch (IOException | IllegalStateException e) {
+                result = "Rejected";
+            }
+            resp.getWriter().print(result);
+        }
+    }
+
     @Test
     public void testBug56501a() throws Exception {
         doBug56501("/path", "/path", "/path");

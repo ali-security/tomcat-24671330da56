@@ -351,7 +351,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
                                 stream.close(se);
                             }
                         }
-                        if (overheadCount.get() > 0) {
+                        if (isOverheadLimitExceeded()) {
                             throw new ConnectionException(
                                     sm.getString("upgradeHandler.tooMuchOverhead", connectionId),
                                     Http2Error.ENHANCE_YOUR_CALM);
@@ -534,6 +534,12 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
             log.debug(sm.getString("upgradeHandler.rst.debug", connectionId,
                     Integer.toString(se.getStreamId()), se.getError(), se.getMessage()));
         }
+
+        // A stream reset sent by the server is just as effective a DoS vector
+        // as one received from the client (the "MadeYouReset" attack where the
+        // client sends frames that force the server to reset the stream) so it
+        // triggers the same overhead increase.
+        increaseOverheadCount(getProtocol().getOverheadResetFactor());
 
         // Write a RST frame
         byte[] rstFrame = new byte[13];
@@ -1326,13 +1332,30 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
     }
 
 
-    private void reduceOverheadCount() {
+    void reduceOverheadCount() {
         overheadCount.decrementAndGet();
     }
 
 
     private void increaseOverheadCount() {
-        overheadCount.addAndGet(getProtocol().getOverheadCountFactor());
+        increaseOverheadCount(getProtocol().getOverheadCountFactor());
+    }
+
+
+    /**
+     * Used to increase the overhead by an amount other than
+     * {@code overheadCountFactor}. RST frames, whether received or sent,
+     * trigger an increase of {@code overheadResetFactor}.
+     *
+     * @param increment The amount by which the overhead is increased
+     */
+    protected void increaseOverheadCount(int increment) {
+        overheadCount.addAndGet(increment);
+    }
+
+
+    boolean isOverheadLimitExceeded() {
+        return overheadCount.get() > 0;
     }
 
 
@@ -1580,6 +1603,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
 
     @Override
     public void reset(int streamId, long errorCode) throws Http2Exception  {
+        increaseOverheadCount(getProtocol().getOverheadResetFactor());
         Stream stream = getStream(streamId, true);
         stream.checkState(FrameType.RST);
         boolean active = stream.isActive();
